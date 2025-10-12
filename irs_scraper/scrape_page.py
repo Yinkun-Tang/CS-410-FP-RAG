@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from typing import Dict, Optional
+from typing import Dict, Optional, List
 
 import requests
 from bs4 import BeautifulSoup
@@ -46,51 +46,29 @@ def extract_main_content_html(html: str) -> str:
     return str(body) if body else html
 
 
+def remove_unwanted_tags(html: str) -> str:
+    soup = BeautifulSoup(html, "lxml")
+    for t in soup.find_all(["script", "style", "noscript"]):
+        t.decompose()
+    return str(soup)
+
+
 def html_to_markdown_preserve_tables(html: str) -> str:
-    # markdownify preserves tables when table_converter is default; ensure headings and links kept.
-    # Use bullets for lists and keep code blocks as-is.
+    cleaned = remove_unwanted_tags(html)
     return md(
-        html,
+        cleaned,
         heading_style="ATX",
-        strip=['script', 'style', 'noscript'],
-        convert=['a', 'p', 'span', 'div', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'ul', 'ol', 'li', 'img', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'],
+        # Choose an explicit conversion set to preserve structure including tables
+        convert=[
+            "a", "p", "span", "div", "table", "thead", "tbody", "tr", "th", "td",
+            "ul", "ol", "li", "img", "h1", "h2", "h3", "h4", "h5", "h6",
+            "code", "pre", "blockquote"
+        ],
         escape_asterisks=False,
     ).strip()
 
 
-def parse_metadata(html: str, url: str) -> Dict[str, Optional[str]]:
-    soup = BeautifulSoup(html, "lxml")
-    title = (soup.find("title").get_text(strip=True) if soup.find("title") else None)
-
-    # Attempt to extract revision date/version if present in the page, sometimes within headers
-    revision = None
-    for selector in [
-        "span.revisiondate",
-        "div.revisiondate",
-        "p:contains('Revision')",
-        "p:contains('rev')",
-    ]:
-        node = soup.select_one(selector)
-        if node:
-            text = node.get_text(" ", strip=True)
-            if text:
-                revision = text
-                break
-
-    meta = {
-        "title": title,
-        "source_url": url,
-        "form_code": extract_form_code_from_url(url),
-        "language": detect_language_from_url(url),
-        "retrieved_at": dt.datetime.utcnow().isoformat() + "Z",
-        "revision_hint": revision,
-    }
-    return meta
-
-
 def detect_language_from_url(url: str) -> str:
-    # IRS instructions URLs for languages often include language code like iw7sp (Spanish) or Chinese pages; we mark unknown as "en" default
-    # Simple heuristic: if trailing slug ends with known code fragments
     slug = (url.rstrip("/").split("/"))[-1]
     if slug.endswith("sp"):
         return "es"
@@ -100,15 +78,66 @@ def detect_language_from_url(url: str) -> str:
         return "ru"
     if slug.endswith("vt"):
         return "vi"
-    # Default
     return "en"
+
+
+def parse_headings(html: str) -> List[str]:
+    soup = BeautifulSoup(html, "lxml")
+    headings: List[str] = []
+    for tag in ["h1", "h2", "h3"]:
+        for h in soup.find_all(tag):
+            text = h.get_text(" ", strip=True)
+            if text:
+                headings.append(f"{tag}:{text}")
+    return headings
+
+
+def find_pdf_url(html: str) -> Optional[str]:
+    soup = BeautifulSoup(html, "lxml")
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if href.lower().endswith(".pdf"):
+            return href
+    return None
+
+
+def parse_metadata(html: str, url: str, markdown: str) -> Dict[str, Optional[str]]:
+    soup = BeautifulSoup(html, "lxml")
+    title = (soup.find("title").get_text(strip=True) if soup.find("title") else None)
+
+    # Attempt to extract a revision hint if present
+    revision = None
+    for selector in [
+        "span.revisiondate",
+        "div.revisiondate",
+        "p:contains(Revision)",
+        "p:contains(rev)",
+    ]:
+        node = soup.select_one(selector)
+        if node:
+            text = node.get_text(" ", strip=True)
+            if text:
+                revision = text
+                break
+
+    return {
+        "title": title,
+        "source_url": url,
+        "form_code": extract_form_code_from_url(url),
+        "language": detect_language_from_url(url),
+        "retrieved_at": dt.datetime.utcnow().isoformat() + "Z",
+        "revision_hint": revision,
+        "pdf_url": find_pdf_url(html),
+        "headings": parse_headings(html),
+        "word_count": len(markdown.split()),
+    }
 
 
 def scrape_instruction_page(url: str, session: requests.Session) -> Dict:
     html = fetch_page_html(url, session)
     main_html = extract_main_content_html(html)
     markdown = html_to_markdown_preserve_tables(main_html)
-    metadata = parse_metadata(html, url)
+    metadata = parse_metadata(html, url, markdown)
 
     record = {
         "type": "irs_instruction_page",
