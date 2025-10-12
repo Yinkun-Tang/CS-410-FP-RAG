@@ -16,6 +16,9 @@ data/
 outputs/
 logs/
 
+# Archives
+*.zip
+
 # Editor
 .vscode/
 .idea/
